@@ -1,24 +1,30 @@
+# One web service: the FastAPI backend also serves the built website (frontend/dist),
+# so the site, the chat API and the WhatsApp webhook share one URL.
 services:
   - type: web
-    name: pranidhi-api
+    name: pranidhi-vet
     runtime: python
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt && cd frontend && npm ci && npm run build
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
+      # auto: Claude when ANTHROPIC_API_KEY is set, otherwise the built-in offline responder
       - key: AI_MODE
-        value: claude
+        value: auto
       - key: ANTHROPIC_API_KEY
         sync: false
+      # Without MONGODB_URI chats and bookings are kept in memory and lost on restart
       - key: MONGODB_URI
         sync: false
+      # Without S3_BUCKET photos go to the service's local disk (lost on redeploy)
       - key: S3_BUCKET
         sync: false
       - key: AWS_ACCESS_KEY_ID
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
         sync: false
+      # WhatsApp turns on when all four are set; webhook: https://<service>.onrender.com/api/whatsapp/webhook
       - key: WHATSAPP_ACCESS_TOKEN
         sync: false
       - key: WHATSAPP_PHONE_NUMBER_ID
@@ -29,5 +35,3 @@ services:
         sync: false
       - key: ADMIN_API_KEY
         generateValue: true
-      - key: CORS_ORIGINS
-        value: '["https://your-frontend.vercel.app"]'

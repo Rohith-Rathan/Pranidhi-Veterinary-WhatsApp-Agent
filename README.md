@@ -134,11 +134,19 @@ view; they are not taken from a real phone.
 
 ## Deploy
 
-* **Backend → Render**: `render.yaml` (root `backend/`). Set `ANTHROPIC_API_KEY`, `MONGODB_URI`,
-  `S3_BUCKET`, AWS credentials, `CORS_ORIGINS` and the `WHATSAPP_*` variables.
-  Use MongoDB in production. The in-memory store loses bookings and WhatsApp chats on restart.
-* **Frontend → Vercel**: root `frontend/`, set `VITE_API_BASE_URL` to the Render URL.
-* The S3 bucket must block public access; objects are written with server-side encryption.
+**Render (one service: website + API + WhatsApp webhook on one URL)**
+1. On Render: *New → Blueprint*, connect this GitHub repo, pick the branch, and Render reads `render.yaml`.
+   The build installs the backend, builds `frontend/`, and the backend serves it.
+2. Fill in the secrets it asks for. All are optional for a first demo:
+   * `ANTHROPIC_API_KEY`: without it, replies come from the built-in offline responder.
+   * `MONGODB_URI` (MongoDB Atlas): **needed for real use**. Without it chats and bookings live in
+     memory and are lost when the service restarts. The free plan sleeps after inactivity.
+   * `S3_BUCKET` + AWS keys: private photo storage. The bucket must block public access.
+   * `WHATSAPP_*`: see *WhatsApp → Going live*. Webhook URL: `https://<service>.onrender.com/api/whatsapp/webhook`.
+3. Check `https://<service>.onrender.com/api/health`.
+
+**Optional: frontend on Vercel instead**: root `frontend/`, set `VITE_API_BASE_URL` to the Render URL
+and add the Vercel origin to the backend's `CORS_ORIGINS` (JSON list).
 
 ## Notes for this machine (Windows Application Control)
 
