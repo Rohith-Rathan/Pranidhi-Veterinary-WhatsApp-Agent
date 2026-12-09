@@ -6,6 +6,7 @@ needs to be hardcoded in prompts, templates or the frontend.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -52,6 +53,8 @@ class Settings(BaseSettings):
     max_followup_questions: int = 2
     max_message_chars: int = 2000
     emergency_followup_hours: int = 24
+    # Tests/demos only: pretend the current time is this (ISO with offset). Empty = real clock.
+    booking_now: datetime | None = None
 
     # --- WhatsApp Cloud API (all four set -> channel enabled) ---------------
     whatsapp_access_token: str = ""

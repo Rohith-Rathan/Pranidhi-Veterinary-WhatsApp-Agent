@@ -61,7 +61,8 @@ class Services:
             responder = (ClaudeResponder(settings.anthropic_model, settings.anthropic_effort, settings.anthropic_timeout_seconds)
                          if use_claude else OfflineResponder())
         self.responder = responder
-        self.booking = BookingService(self.calendar, self.store)
+        fixed_now = settings.booking_now
+        self.booking = BookingService(self.calendar, self.store, clock=(lambda: fixed_now) if fixed_now else None)
         self.chat = ChatService(self.store, self.storage, self.kb, responder, settings)
         self.whatsapp = None
         if settings.whatsapp_enabled:

@@ -13,6 +13,7 @@ from app.images import LocalPrivateStorage  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.store import MemoryStore  # noqa: E402
 
+FIXED_NOW = "2026-12-01T09:00:00+05:30"  # before every calendar slot, so tests do not depend on today
 ADMIN_KEY = "test-admin-key"
 
 
@@ -31,7 +32,8 @@ def make_image(fmt: str = "PNG", size=(320, 240), color=(200, 120, 80)) -> bytes
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(ai_mode="offline", admin_api_key=ADMIN_KEY, local_upload_dir=tmp_path / "uploads",
-                    mongodb_uri="", s3_bucket="", frontend_dist=tmp_path / "no-dist")
+                    mongodb_uri="", s3_bucket="", frontend_dist=tmp_path / "no-dist",
+                    booking_now=FIXED_NOW)
 
 
 @pytest.fixture

@@ -55,7 +55,7 @@ def bubble(payload: dict) -> str:
 
 class Transcript:
     def __init__(self, tmp_path):
-        settings = Settings(ai_mode="offline", local_upload_dir=tmp_path / "up", frontend_dist=tmp_path / "x",
+        settings = Settings(ai_mode="offline", booking_now="2026-12-01T09:00:00+05:30", local_upload_dir=tmp_path / "up", frontend_dist=tmp_path / "x",
                             whatsapp_access_token="t", whatsapp_phone_number_id="1", whatsapp_verify_token=VERIFY,
                             whatsapp_app_secret=SECRET)
         self.api = FakeCloudAPI()

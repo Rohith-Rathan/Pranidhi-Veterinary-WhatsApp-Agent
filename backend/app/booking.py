@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from typing import Callable
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -78,6 +80,7 @@ class BookingError(Exception):
 # Customer-facing messages from appointment-calendar.md section 12.
 MSG_INVALID_DATE = "Please select one of the available appointment dates."
 MSG_INVALID_TIME = "Please select an available time slot."
+MSG_PASSED = "Sorry, that time has already passed. Please choose another available slot."
 MSG_MISSING = "Please provide the required appointment details to continue."
 MSG_FAILURE = "We couldn't complete your booking right now. Please try again."
 MSG_TAKEN = "Sorry, that time slot was just booked by someone else. Please choose another available slot."
@@ -87,10 +90,26 @@ def format_date(d) -> str:
     return d.strftime("%A, %d %B %Y").replace(" 0", " ")
 
 
+def calendar_tz(name: str) -> tzinfo:
+    try:
+        return ZoneInfo(name)
+    except Exception:  # no tz database (e.g. Windows without tzdata)
+        return timezone(timedelta(hours=5, minutes=30)) if name == "Asia/Kolkata" else timezone.utc
+
+
 class BookingService:
-    def __init__(self, calendar: CalendarConfig, store: Store):
+    def __init__(self, calendar: CalendarConfig, store: Store,
+                 clock: Callable[[], datetime] | None = None):
         self.calendar = calendar
         self.store = store
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.tz = calendar_tz(calendar.timezone)
+
+    def is_past(self, slot_date: date, time_24h: str) -> bool:
+        """A slot that has already started (clinic time) can no longer be booked."""
+        h, m = map(int, time_24h.split(":"))
+        start = datetime(slot_date.year, slot_date.month, slot_date.day, h, m, tzinfo=self.tz)
+        return start <= self.clock().astimezone(self.tz)
 
     async def availability(self) -> dict:
         held = await self.store.held_slots()
@@ -100,6 +119,7 @@ class BookingService:
                 {"slot_id": s.slot_id, "time": s.time, "time_24h": s.time_24h}
                 for s in self.calendar.slots
                 if s.date == d and s.status == "Available" and s.slot_id not in held
+                and not self.is_past(s.date, s.time_24h)
             ]
             days.append({"date": d.isoformat(), "label": format_date(d), "weekday": d.strftime("%A"),
                          "available": bool(slots), "slots": slots})
@@ -113,6 +133,8 @@ class BookingService:
             raise BookingError("invalid_date", MSG_INVALID_DATE)
         if slot.status != "Available":
             raise BookingError("invalid_slot", MSG_INVALID_TIME)
+        if self.is_past(slot.date, slot.time_24h):
+            raise BookingError("slot_taken", MSG_PASSED, status=409)
         appointment_id = f"PVD-{slot.date.strftime('%m%d')}-{secrets.token_hex(3).upper()}"
         # Recheck + hold atomically: only one booking can ever own a slot.
         if not await self.store.hold_slot(slot.slot_id, appointment_id):

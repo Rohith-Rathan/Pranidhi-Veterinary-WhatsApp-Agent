@@ -5,7 +5,7 @@ from datetime import date
 
 import pytest
 
-from app.booking import BookingRequest, BookingService
+from app.booking import BookingError, BookingRequest, BookingService
 from app.knowledge import KnowledgeBase, load_calendar, parse_calendar
 from app.store import MemoryStore
 from tests.conftest import ADMIN_KEY, Chat
@@ -84,7 +84,7 @@ def test_booked_slot_disappears_and_cannot_be_double_booked(client):
 
 
 async def test_concurrent_bookings_only_one_wins():
-    service = BookingService(load_calendar(kb()), MemoryStore())
+    service = BookingService(load_calendar(kb()), MemoryStore(), clock=lambda: EARLY)
     req = lambda i: BookingRequest(owner_name=f"Owner {i}", owner_phone="9876543210", pet_name="Kiwi", animal_species="Bird",
                                    appointment_reason="Check-up", slot_id="PRN-121", conversation_id="conversation-1")
     results = await asyncio.gather(*[service.book(req(i)) for i in range(10)], return_exceptions=True)
@@ -161,6 +161,53 @@ def test_admin_reset_disabled_without_key(tmp_path):
 
     from app.config import Settings
     from app.main import create_app
-    app = create_app(Settings(ai_mode="offline", admin_api_key="", local_upload_dir=tmp_path))
+    app = create_app(Settings(ai_mode="offline", admin_api_key="", local_upload_dir=tmp_path, booking_now=EARLY))
     with TestClient(app) as c:
         assert c.post("/api/admin/calendar/reset", headers={"X-Admin-Key": ""}).status_code == 403
+
+
+# --- Slots whose time has passed (clinic time, Asia/Kolkata) -----------------
+from datetime import datetime, timedelta, timezone
+
+EARLY = datetime(2026, 12, 1, 9, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def passed_service(now: datetime) -> BookingService:
+    return BookingService(load_calendar(kb()), MemoryStore(), clock=lambda: now)
+
+
+async def test_passed_slots_are_hidden_same_day():
+    svc = passed_service(datetime(2026, 12, 9, 10, 45, tzinfo=IST))  # after 09:00 and 10:30
+    days = {d["date"]: d for d in (await svc.availability())["days"]}
+    assert [s["time"] for s in days["2026-12-09"]["slots"]] == ["11:30 AM", "02:00 PM", "03:30 PM"]
+    assert len(days["2026-12-10"]["slots"]) == 5
+
+
+async def test_slot_starting_now_counts_as_passed_and_utc_clock_converted():
+    # 05:00 UTC == 10:30 IST: the 10:30 slot has started
+    svc = passed_service(datetime(2026, 12, 9, 5, 0, tzinfo=timezone.utc))
+    times = [s["time"] for d in (await svc.availability())["days"] if d["date"] == "2026-12-09" for s in d["slots"]]
+    assert "10:30 AM" not in times and "11:30 AM" in times
+
+
+async def test_whole_day_passed_is_unavailable():
+    svc = passed_service(datetime(2026, 12, 9, 23, 0, tzinfo=IST))
+    day = next(d for d in (await svc.availability())["days"] if d["date"] == "2026-12-09")
+    assert day["available"] is False and day["slots"] == []
+
+
+async def test_booking_a_passed_slot_is_refused():
+    svc = passed_service(datetime(2026, 12, 9, 12, 0, tzinfo=IST))
+    req = BookingRequest(owner_name="Asha Rao", owner_phone="9876543210", pet_name="Bruno", animal_species="Dog",
+                         appointment_reason="Itchy ears", slot_id="PRN-091", conversation_id="conv-12345678")
+    with pytest.raises(BookingError) as err:
+        await svc.book(req)
+    assert err.value.code == "slot_taken" and "already passed" in err.value.message
+    assert await svc.store.held_slots() == set()
+
+
+def test_calendar_timezone_fallback_without_tz_database():
+    from app.booking import calendar_tz
+    assert calendar_tz("Asia/Kolkata").utcoffset(datetime(2026, 12, 9)) == timedelta(hours=5, minutes=30)
+    assert calendar_tz("Not/AZone").utcoffset(None) == timedelta(0)

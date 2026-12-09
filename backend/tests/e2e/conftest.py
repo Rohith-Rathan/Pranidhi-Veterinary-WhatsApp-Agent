@@ -26,7 +26,7 @@ def server(tmp_path_factory):
     if not (DIST / "index.html").is_file():
         pytest.skip("frontend/dist missing: run `npm run build` in frontend/ first")
     port = _free_port()
-    env = {**os.environ, "AI_MODE": "offline", "ADMIN_API_KEY": ADMIN_KEY, "MONGODB_URI": "", "S3_BUCKET": "",
+    env = {**os.environ, "AI_MODE": "offline", "BOOKING_NOW": "2026-12-01T09:00:00+05:30", "ADMIN_API_KEY": ADMIN_KEY, "MONGODB_URI": "", "S3_BUCKET": "",
            "LOCAL_UPLOAD_DIR": str(tmp_path_factory.mktemp("uploads")), "PYTHONIOENCODING": "utf-8"}
     env.pop("ANTHROPIC_API_KEY", None)
     log = open(tmp_path_factory.mktemp("logs") / "server.log", "w", encoding="utf-8")

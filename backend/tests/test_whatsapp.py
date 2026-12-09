@@ -60,7 +60,7 @@ class FakeCloudAPI:
 
 @pytest.fixture
 def wa(tmp_path):
-    settings = Settings(ai_mode="offline", local_upload_dir=tmp_path / "up", frontend_dist=tmp_path / "x",
+    settings = Settings(ai_mode="offline", booking_now="2026-12-01T09:00:00+05:30", local_upload_dir=tmp_path / "up", frontend_dist=tmp_path / "x",
                         whatsapp_access_token="token", whatsapp_phone_number_id="12345",
                         whatsapp_verify_token=VERIFY, whatsapp_app_secret=SECRET, admin_api_key="k")
     store, api = MemoryStore(), FakeCloudAPI()
