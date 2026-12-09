@@ -161,9 +161,15 @@ def anthropic_credentials_present() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
 
 
-class ClaudeResponder:
-    name = "claude"
+class AIConfigError(AIUnavailable):
+    """The request can never succeed as configured (key rejected, model missing, bad request)."""
 
+    def __init__(self, reason: str, sticky: bool):
+        super().__init__(reason)
+        self.sticky = sticky
+
+
+class ClaudeResponder:
     def __init__(self, model: str, effort: str = "low", timeout: float = 45.0, client=None):
         if client is None:
             import anthropic
@@ -172,6 +178,12 @@ class ClaudeResponder:
         self.client = client
         self.model = model
         self.effort = effort
+        self.offline = OfflineResponder()
+        self.disabled_reason: str | None = None  # set when Anthropic rejects the key or model
+
+    @property
+    def name(self) -> str:
+        return f"offline (claude disabled: {self.disabled_reason})" if self.disabled_reason else "claude"
 
     def _context_block(self, ctx: ReplyContext) -> str:
         lines = [
@@ -235,6 +247,12 @@ class ClaudeResponder:
             raise AIUnavailable("rate_limited") from exc
         except anthropic.APIStatusError as exc:
             log.error("Claude API error %s: %s", exc.status_code, exc.message)
+            if exc.status_code in (401, 403):
+                raise AIConfigError("api key rejected", sticky=True) from exc
+            if exc.status_code == 404:
+                raise AIConfigError(f"model {self.model} not available", sticky=True) from exc
+            if exc.status_code == 400:
+                raise AIConfigError("request rejected (400)", sticky=False) from exc
             raise AIUnavailable(f"api_error_{exc.status_code}") from exc
         except anthropic.APIConnectionError as exc:
             log.error("Claude connection error: %s", exc)
@@ -254,12 +272,25 @@ class ClaudeResponder:
         return data
 
     async def respond(self, ctx: ReplyContext) -> AIReply:
-        data = await self._call(ctx)
-        if ctx.route == "health" and data.get("asked_followup") and ctx.followups_remaining == 0:
-            # Backend enforces the limit: regenerate as an assessment.
-            data = await self._call(ctx, "The follow-up question limit is reached. Do not ask any question; "
-                                         "give the preliminary assessment now.")
-            data["asked_followup"] = False
+        # A misconfiguration (wrong key, unknown model) is not an outage: answer from the offline
+        # responder instead of telling every owner the AI is down. Real outages still raise.
+        if self.disabled_reason:
+            return await self.offline.respond(ctx)
+        try:
+            data = await self._call(ctx)
+            if ctx.route == "health" and data.get("asked_followup") and ctx.followups_remaining == 0:
+                # Backend enforces the limit: regenerate as an assessment.
+                data = await self._call(ctx, "The follow-up question limit is reached. Do not ask any question; "
+                                             "give the preliminary assessment now.")
+                data["asked_followup"] = False
+        except AIConfigError as exc:
+            if exc.sticky:
+                self.disabled_reason = str(exc)
+                log.error("Claude disabled (%s); using the offline responder. Fix ANTHROPIC_API_KEY / "
+                          "ANTHROPIC_MODEL and restart.", exc)
+            else:
+                log.error("Claude request rejected (%s); offline answer for this message", exc)
+            return await self.offline.respond(ctx)
         lang = data.get("language")
         return AIReply(
             text=str(data["reply"]).strip(),

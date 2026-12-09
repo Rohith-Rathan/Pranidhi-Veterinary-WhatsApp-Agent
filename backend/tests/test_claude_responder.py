@@ -110,10 +110,48 @@ def _status_error(cls, code):
 @pytest.mark.parametrize("exc", [
     lambda: _status_error(anthropic.RateLimitError, 429),
     lambda: _status_error(anthropic.InternalServerError, 500),
-    lambda: _status_error(anthropic.AuthenticationError, 401),
+    lambda: _status_error(anthropic.APIStatusError, 503),
     lambda: anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")),
 ])
 async def test_api_errors_raise_unavailable(exc):
     r, _ = responder(exc())
     with pytest.raises(AIUnavailable):
         await r.respond(ctx())
+
+
+# --- Misconfiguration is not an outage: answer offline instead of "AI is down" ---------
+
+@pytest.mark.parametrize("cls,code,reason", [
+    (anthropic.AuthenticationError, 401, "api key rejected"),
+    (anthropic.PermissionDeniedError, 403, "api key rejected"),
+    (anthropic.NotFoundError, 404, "model claude-opus-5-5 not available"),
+])
+async def test_rejected_key_or_model_falls_back_to_offline_and_sticks(cls, code, reason):
+    r, m = responder(_status_error(cls, code))
+    out = await r.respond(ctx(language="en", text="my dog keeps scratching", topic="skin"))
+    assert out.text and out.asked_followup  # offline responder asked its first follow-up
+    assert r.disabled_reason == reason and r.name == f"offline (claude disabled: {reason})"
+    await r.respond(ctx(language="en", text="since 3 days", topic="skin"))
+    assert len(m.calls) == 1  # no more calls to a key that cannot work
+
+
+async def test_bad_request_answers_offline_for_that_message_only():
+    r, m = responder(_status_error(anthropic.BadRequestError, 400), response(OK))
+    first = await r.respond(ctx(language="en", text="my dog is vomiting"))
+    assert first.text and r.disabled_reason is None and r.name == "claude"
+    second = await r.respond(ctx())
+    assert second.text == "ఎప్పటి నుంచి?" and len(m.calls) == 2
+
+
+async def test_health_reports_disabled_claude(settings, store, tmp_path):
+    from fastapi.testclient import TestClient
+    from app.images import LocalPrivateStorage
+    from app.main import create_app
+    r, _ = responder(_status_error(anthropic.AuthenticationError, 401))
+    with TestClient(create_app(settings, store=store, storage=LocalPrivateStorage(tmp_path / "u"), responder=r)) as c:
+        d = c.post("/api/conversations", json={"language": "en"}).json()
+        msg = c.post(f"/api/conversations/{d['conversation_id']}/messages", json={"text": "my dog keeps scratching his ears"},
+                     headers={"X-Session-Token": d["session_token"]}).json()
+        texts = [x["text"] for x in msg.get("messages", [msg.get("message", {})])]
+        assert not any("couldn't process" in t for t in texts)
+        assert c.get("/api/health").json()["ai"] == "offline (claude disabled: api key rejected)"
