@@ -1,3 +1,14 @@
 OS files
 .DS_Store
 desktop.ini
+
+# App
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/.env
+frontend/.env
+backend/.private_uploads/
+*.tsbuildinfo
