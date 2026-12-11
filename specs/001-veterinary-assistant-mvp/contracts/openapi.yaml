@@ -1,0 +1,1133 @@
+openapi: 3.1.0
+info:
+  title: Pranidhi Veterinary AI Assistant API
+  version: 1.0.0
+  description: >-
+    Planned REST contract for the website MVP. Authorization, validation, safety,
+    persistence, and successful-operation claims are enforced by FastAPI. The contract is
+    design-only; it does not indicate implemented endpoints. Proposed limits and retention
+    policies remain approval-gated as described in ../open-decisions.md.
+servers:
+  - url: /v1
+    description: API origin configured for the frontend deployment
+tags:
+  - name: Infrastructure
+  - name: Sessions
+  - name: Conversations
+  - name: Pets
+  - name: Images
+  - name: Appointments
+security:
+  - SessionCookie: []
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [Infrastructure]
+      summary: Return process liveness for the deployment platform
+      description: Returns only whether the API process is responsive; no provider, database, secret, or customer data is exposed.
+      security: []
+      responses:
+        '200':
+          description: API process is responsive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /sessions:
+    post:
+      operationId: createSession
+      tags: [Sessions]
+      summary: Create an owner session and initial conversation
+      description: >-
+        Creates minimal owner/session/conversation records. No owner name or contact
+        information is collected here. The server issues an HttpOnly authorization cookie;
+        the returned session_id is a non-secret resource reference. Validate the configured
+        browser Origin. Do not return or log the cookie credential.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+      responses:
+        '201':
+          description: Session and initial conversation created
+          headers:
+            Set-Cookie:
+              description: >-
+                Server-issued authorization cookie with HttpOnly, Secure, and an approved
+                SameSite policy. Never expose the credential to JavaScript.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /sessions/current:
+    get:
+      operationId: restoreCurrentSession
+      tags: [Sessions]
+      summary: Restore the session associated with the authorization cookie
+      description: >-
+        Returns only the current cookie owner's non-secret identifiers and conversation
+        state. Missing or invalid sessions do not expose another owner's data.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Authorized session restored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: requestSessionDataDeletion
+      tags: [Sessions]
+      summary: Request coordinated deletion of current session data
+      description: >-
+        Conditional privacy operation pending product approval. If approved, accepts an
+        owner-authorized deletion request for session, conversation, enquiry, message, and
+        S3 image data. Appointment records are not deleted by the proposed conversation/image
+        retention policy; their separate retention policy must be approved. The server must
+        clear the authorization cookie and coordinate S3/MongoDB deletion with retryable
+        pending state. No deletion-success claim is made before completion.
+      x-plan-status: proposed-pending-approval
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '202':
+          description: Deletion request accepted; completion is not yet asserted
+          headers:
+            Set-Cookie:
+              description: Clear the current authorization cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletionAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /sessions/current/preferences:
+    patch:
+      operationId: updateSessionPreferences
+      tags: [Sessions]
+      summary: Persist the owner's selected supported language
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionPreferences'
+      responses:
+        '200':
+          description: Language preference persisted for the current conversation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /conversations/{conversation_id}/messages:
+    get:
+      operationId: listConversationMessages
+      tags: [Conversations]
+      summary: Retrieve an authorized conversation history page
+      description: >-
+        Checks the cookie owner association before reading. Uses cursor pagination and
+        returns no image object keys, credentials, or data belonging to another owner.
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/RequestId'
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Opaque cursor returned by a previous page.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+      responses:
+        '200':
+          description: Authorized message page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: submitConversationMessage
+      tags: [Conversations]
+      summary: Persist and process an owner message through LangGraph
+      description: >-
+        Requires text, one or more previously validated image IDs, or both. The backend
+        restores conversation/enquiry state, checks urgent indicators on every message,
+        enforces the two-question limit, and invokes the four-workflow graph. Image analysis
+        runs at most once per submitted image ID and returns observations to the original
+        intent. Unsupported language is an outcome, not a routing branch.
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitMessageRequest'
+      responses:
+        '200':
+          description: Processed response or safe workflow outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitMessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /conversations/{conversation_id}/images:
+    post:
+      operationId: uploadConversationImage
+      tags: [Images]
+      summary: Validate and store a private image for an authorized conversation
+      description: >-
+        FastAPI validates actual file signature, extension, MIME type, and configured size
+        before storing the original in private S3 and then persisting MongoDB metadata. The
+        proposed maximum is 5 MB per file and remains configurable/pending approval. No
+        public S3 URL or object key is returned. Upload alone does not assert that analysis
+        succeeded; a later message submission references the returned image_id.
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ImageUploadRequest'
+      responses:
+        '201':
+          description: Validated image stored privately and metadata persisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /conversations/{conversation_id}/images/{image_id}:
+    get:
+      operationId: getConversationImage
+      tags: [Images]
+      summary: Retrieve an image through an owner-authorized backend response
+      description: >-
+        FastAPI verifies the session owner and image/conversation association, then streams
+        the private S3 object. Never return an S3 key, public URL, or reusable storage
+        credential.
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - name: image_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Authorized image bytes
+          headers:
+            Cache-Control:
+              description: Prevent shared or persistent caching of private image content.
+              schema:
+                type: string
+                const: private, no-store
+            X-Content-Type-Options:
+              description: Prevent MIME type sniffing.
+              schema:
+                type: string
+                const: nosniff
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pets:
+    post:
+      operationId: createOwnerConfirmedPet
+      tags: [Pets]
+      summary: Persist pet details explicitly supplied or confirmed by the owner
+      description: >-
+        The owner is derived from the authorized session. The API does not accept or persist
+        Claude-inferred values as confirmed pet facts. Only the submitted fields are stored.
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PetInput'
+      responses:
+        '201':
+          description: Owner-confirmed pet record created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PetResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /pets/{pet_id}:
+    patch:
+      operationId: updateOwnerConfirmedPet
+      tags: [Pets]
+      summary: Update pet details explicitly confirmed by the owner
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/PetId'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PetUpdate'
+      responses:
+        '200':
+          description: Owner-confirmed pet record updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PetResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /appointments/availability:
+    get:
+      operationId: getAppointmentAvailability
+      tags: [Appointments]
+      summary: Return only configured static calendar slots
+      description: >-
+        Reads the Markdown calendar and current MongoDB booking/capacity state. It never
+        generates dates, implies live clinic availability, or presents calendar settings
+        as verified clinic operating hours. Past/elapsed filtering remains pending approval.
+        The response includes the current calendar version; clients must return it for
+        validation and confirmation so reset or calendar changes invalidate stale selections.
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+          description: Inclusive start date; must be on or before `to`.
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+          description: Inclusive end date; range is restricted to configured calendar data.
+      responses:
+        '200':
+          description: Configured availability in Asia/Kolkata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailabilityResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /appointments/validate:
+    post:
+      operationId: validateAppointmentSelection
+      tags: [Appointments]
+      summary: Validate slot and owner-confirmed booking details without reserving
+      description: >-
+        Produces a preview only. Availability can change before confirmation; the booking
+        operation must revalidate capacity atomically. The supplied calendar version must
+        still be current. A stale version returns 409. No appointment is created here.
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppointmentDraft'
+      responses:
+        '200':
+          description: Valid selection previewed for display; not reserved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentValidation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /appointments:
+    post:
+      operationId: confirmAndCreateAppointment
+      tags: [Appointments]
+      summary: Create a booking after explicit owner confirmation
+      description: >-
+        Requires explicit confirmation and a per-session idempotency key. Revalidates
+        calendar version, configured date, slot, and capacity at commit time; updates slot
+        capacity and writes the actual booking atomically. A stale calendar version, lost
+        capacity, or idempotency-key payload conflict returns 409. Capacity is configurable;
+        there is deliberately no unique-slot booking constraint. Transient transaction
+        conflicts receive bounded retries; return success only after transaction commit.
+      security:
+        - SessionCookie: []
+          CsrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 16
+            maxLength: 128
+          description: >-
+            Stable retry key scoped to the authorized session. Repeating the same key and
+            payload returns the existing booking; reusing it for a different payload returns
+            a conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppointmentConfirmation'
+      responses:
+        '201':
+          description: Booking persisted and confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '200':
+          description: Existing booking returned for an idempotent retry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /appointments/{appointment_id}:
+    get:
+      operationId: getAppointment
+      tags: [Appointments]
+      summary: Retrieve a booking owned by the current session owner
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Persisted booking details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: pranidhi_session
+      description: >-
+        Server-issued authorization credential; HttpOnly and Secure. Never expose it to
+        JavaScript, Web Storage, URLs, logs, or LangSmith.
+    CsrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: In-memory anti-CSRF value bound to the session cookie for state changes.
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+      description: Optional correlation ID; server-generated if absent. Must not contain PII.
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Required for cookie-authenticated state-changing requests.
+    ConversationId:
+      name: conversation_id
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Non-secret resource identifier; authorization is determined by the cookie owner.
+    PetId:
+      name: pet_id
+      in: path
+      required: true
+      schema:
+        type: string
+    AppointmentId:
+      name: appointment_id
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Malformed or semantically invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or invalid session authorization
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Request origin or CSRF check failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found or not accessible to the current owner
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Slot capacity, state transition, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PayloadTooLarge:
+      description: Uploaded image exceeds the configured maximum
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedMedia:
+      description: Unsupported image type or invalid file signature
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationError:
+      description: Pydantic or domain validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: A required provider, database, storage, workflow, or retrieval service failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unexpected failure; response contains no internal detail or sensitive data
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    CreateSessionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        preferred_language:
+          $ref: '#/components/schemas/SupportedLanguage'
+    SessionPreferences:
+      type: object
+      additionalProperties: false
+      required: [preferred_language]
+      properties:
+        preferred_language:
+          $ref: '#/components/schemas/SupportedLanguage'
+    SessionResponse:
+      type: object
+      required: [session_id, conversation_id, status, csrf_token]
+      properties:
+        session_id:
+          type: string
+          description: Non-secret session reference; possession alone does not authorize access.
+        conversation_id:
+          type: string
+        status:
+          type: string
+          enum: [active]
+        language_preference:
+          $ref: '#/components/schemas/SupportedLanguage'
+        csrf_token:
+          type: string
+          description: Keep in memory only; never log or persist in Web Storage.
+    SupportedLanguage:
+      type: string
+      enum: [en, hi, te, bn]
+    MessageRole:
+      type: string
+      enum: [owner, assistant, system]
+    Message:
+      type: object
+      required: [message_id, sender, created_at]
+      properties:
+        message_id:
+          type: string
+        sender:
+          $ref: '#/components/schemas/MessageRole'
+        text:
+          type: [string, 'null']
+        image_ids:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+    MessagePage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
+        next_cursor:
+          type: string
+    SubmitMessageRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+        image_ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        language_preference:
+          $ref: '#/components/schemas/SupportedLanguage'
+      anyOf:
+        - required: [text]
+          properties:
+            text:
+              type: string
+              minLength: 1
+        - required: [image_ids]
+          properties:
+            image_ids:
+              type: array
+              minItems: 1
+    SubmitMessageResponse:
+      type: object
+      required: [owner_message, assistant_message, outcome, clinical_question_count]
+      properties:
+        owner_message:
+          $ref: '#/components/schemas/Message'
+        assistant_message:
+          $ref: '#/components/schemas/Message'
+        outcome:
+          type: string
+          enum:
+            - response
+            - follow_up_required
+            - urgent_guidance
+            - unsupported_language
+            - image_clarification
+            - appointment_result
+        selected_branch:
+          oneOf:
+            - $ref: '#/components/schemas/RequestBranch'
+            - type: 'null'
+          description: Null for an unsupported-language outcome; never a seventh branch.
+        enquiry_id:
+          oneOf:
+            - type: string
+            - type: 'null'
+          description: >-
+            Existing or newly actionable enquiry. Null when an unsupported-language outcome
+            has no active enquiry; unsupported non-urgent input never creates one.
+        clinical_question_count:
+          oneOf:
+            - type: integer
+              minimum: 0
+              maximum: 2
+            - type: 'null'
+          description: >-
+            Existing count is unchanged for unsupported-language outcomes. Null when there
+            is no active enquiry. Never reset by unsupported-language handling.
+        image_results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageAnalysisResult'
+          description: Present when submitted image IDs were analyzed; contains observations, not diagnosis.
+    RequestBranch:
+      type: string
+      enum:
+        - urgent_symptoms
+        - image_analysis
+        - pet_health
+        - product_query
+        - diagnostic_query
+        - appointment
+    ImageUploadRequest:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: JPEG/JPG, PNG, or WEBP. Size limit is configurable and pending approval.
+    ImageUploadResponse:
+      type: object
+      required: [image_id, media_type, size_bytes, status]
+      properties:
+        image_id:
+          type: string
+        media_type:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+        size_bytes:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [validated]
+    ImageAnalysisResult:
+      type: object
+      required: [image_id, pet_detected, relevance, quality, observations, limitations, next_action]
+      properties:
+        image_id:
+          type: string
+        pet_detected:
+          type: boolean
+        relevance:
+          type: string
+          enum: [relevant, unrelated, uncertain]
+        quality:
+          type: string
+          enum: [acceptable, poor, uncertain]
+        observations:
+          type: array
+          items:
+            type: string
+        limitations:
+          type: string
+        next_action:
+          type: string
+          enum: [continue_to_router, request_pet_image, request_reupload, ask_for_concern]
+    PetInput:
+      type: object
+      additionalProperties: false
+      required: [name, species]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        species:
+          type: string
+          minLength: 1
+        breed:
+          type: string
+        age:
+          type: string
+      description: Values must be explicitly supplied or confirmed by the owner.
+    PetUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+        species:
+          type: string
+          minLength: 1
+        breed:
+          type: string
+        age:
+          type: string
+      anyOf:
+        - required: [name]
+        - required: [species]
+        - required: [breed]
+        - required: [age]
+      description: Partial owner-confirmed fields only; model-inferred values are rejected.
+    PetResponse:
+      type: object
+      required: [pet_id, name, species, confirmed_fields]
+      properties:
+        pet_id:
+          type: string
+        name:
+          type: string
+        species:
+          type: string
+        breed:
+          type: string
+        age:
+          type: string
+        confirmed_fields:
+          type: array
+          items:
+            type: string
+    AvailabilityResponse:
+      type: object
+      required: [timezone, calendar_version, slots]
+      properties:
+        timezone:
+          type: string
+          const: Asia/Kolkata
+        calendar_version:
+          type: string
+          minLength: 1
+          description: Current version of the Markdown-derived calendar projection.
+        slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailableSlot'
+    AvailableSlot:
+      type: object
+      required: [slot_id, starts_at, status]
+      properties:
+        slot_id:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+          description: ISO 8601 timestamp with Asia/Kolkata offset.
+        status:
+          type: string
+          enum: [available, unavailable]
+    AppointmentDraft:
+      type: object
+      additionalProperties: false
+      required: [calendar_version, slot_id, owner, pet, appointment_reason]
+      properties:
+        calendar_version:
+          type: string
+          minLength: 1
+        slot_id:
+          type: string
+        owner:
+          $ref: '#/components/schemas/OwnerBookingDetails'
+        pet:
+          $ref: '#/components/schemas/PetBookingDetails'
+        appointment_reason:
+          type: string
+          minLength: 1
+    AppointmentValidation:
+      type: object
+      required: [valid, calendar_version, slot, confirmation_required]
+      properties:
+        valid:
+          type: boolean
+          const: true
+        calendar_version:
+          type: string
+          minLength: 1
+          description: Version validated for this preview; must be sent unchanged for confirmation.
+        slot:
+          $ref: '#/components/schemas/AvailableSlot'
+        confirmation_required:
+          type: boolean
+          const: true
+        summary:
+          $ref: '#/components/schemas/AppointmentSummary'
+    AppointmentConfirmation:
+      type: object
+      additionalProperties: false
+      required: [calendar_version, slot_id, owner, pet, appointment_reason, owner_confirmed]
+      properties:
+        calendar_version:
+          type: string
+          minLength: 1
+        slot_id:
+          type: string
+        owner:
+          $ref: '#/components/schemas/OwnerBookingDetails'
+        pet:
+          $ref: '#/components/schemas/PetBookingDetails'
+        appointment_reason:
+          type: string
+          minLength: 1
+        owner_confirmed:
+          type: boolean
+          const: true
+      description: >-
+        Must be submitted only after the UI displays these exact details. The calendar
+        version must match the availability version used to validate the selected slot.
+    OwnerBookingDetails:
+      type: object
+      additionalProperties: false
+      required: [name, contact_number]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        contact_number:
+          type: string
+          minLength: 1
+          description: International formatting is accepted; no India-only country-code rule.
+    PetBookingDetails:
+      type: object
+      additionalProperties: false
+      required: [name, species]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        species:
+          type: string
+          minLength: 1
+        breed:
+          type: string
+        age:
+          type: string
+    AppointmentSummary:
+      type: object
+      required: [owner_name, pet_name, species, calendar_version, slot_id, starts_at, clinic_name]
+      properties:
+        owner_name:
+          type: string
+        pet_name:
+          type: string
+        species:
+          type: string
+        calendar_version:
+          type: string
+          minLength: 1
+        slot_id:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        clinic_name:
+          type: string
+    AppointmentResponse:
+      type: object
+      required: [appointment_id, status, summary, created_at]
+      properties:
+        appointment_id:
+          type: string
+        status:
+          type: string
+          enum: [confirmed]
+        summary:
+          $ref: '#/components/schemas/AppointmentSummary'
+        created_at:
+          type: string
+          format: date-time
+    DeletionAccepted:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          const: deletion_pending
+        message:
+          type: string
+          description: Safe acknowledgement; must not claim deletion has completed.
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              enum:
+                - BAD_REQUEST
+                - UNAUTHORIZED
+                - FORBIDDEN
+                - NOT_FOUND
+                - CONFLICT
+                - PAYLOAD_TOO_LARGE
+                - UNSUPPORTED_MEDIA
+                - VALIDATION_FAILED
+                - SERVICE_UNAVAILABLE
+                - INTERNAL_ERROR
+            message:
+              type: string
+              description: User-safe and contains no internal exception details or PII.
+            request_id:
+              type: string
